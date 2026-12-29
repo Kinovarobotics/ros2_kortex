@@ -216,3 +216,60 @@ TEST(PositionHold, a_stop_at_rest_after_a_release_follows_on)
   EXPECT_EQ(hold.select(ARM), ARM);
   EXPECT_FALSE(hold.holding());
 }
+
+// One lost answer in a move: the command went on for a few cycles and is still at the arm.
+TEST(PositionHold, after_a_lost_answer_a_command_at_the_arm_is_followed_on)
+{
+  PositionHold hold;
+  const auto moved_on = movedBy(ARM, 0, 0.7 * PositionHold::TOLERANCE);
+  hold.holdAfterLostAnswer(ARM);
+  EXPECT_TRUE(hold.holding());
+  EXPECT_EQ(hold.select(moved_on), moved_on);
+  EXPECT_FALSE(hold.holding());
+}
+
+// A longer outage: the command went on too far, and the arm is held where it says it is now.
+TEST(PositionHold, after_a_lost_answer_a_command_far_from_the_arm_is_held)
+{
+  PositionHold hold;
+  hold.select(ARM);
+  const auto arm_now = movedBy(ARM, 1, 0.05);
+  hold.holdAfterLostAnswer(arm_now);
+  EXPECT_EQ(hold.select(movedBy(ARM, 0, 0.12)), arm_now);
+  EXPECT_EQ(hold.select(arm_now), arm_now);
+  EXPECT_TRUE(hold.holding());
+}
+
+TEST(PositionHold, after_a_lost_answer_a_command_that_is_not_a_number_is_never_sent)
+{
+  PositionHold hold;
+  hold.holdAfterLostAnswer(ARM);
+  EXPECT_EQ(hold.select(movedBy(ARM, 4, std::numeric_limits<double>::quiet_NaN())), ARM);
+  EXPECT_TRUE(hold.holding());
+}
+
+// The arm is held after a fault in a move. A lost answer later does not open that question
+// again: the trajectory from before is not followed when it passes the arm.
+TEST(PositionHold, a_lost_answer_does_not_let_go_of_a_hold)
+{
+  PositionHold hold;
+  const auto far = movedBy(ARM, 0, 0.5);
+  hold.hold(ARM, far);
+  EXPECT_EQ(hold.select(far), ARM);
+  const auto pushed = movedBy(ARM, 5, 0.03);
+  hold.holdAfterLostAnswer(pushed);
+  EXPECT_EQ(hold.select(pushed), pushed);
+  EXPECT_EQ(hold.select(ARM), pushed);
+  EXPECT_TRUE(hold.holding());
+}
+
+// A fault that is seen right after a lost answer is a fault: the command is watched.
+TEST(PositionHold, a_fault_after_a_lost_answer_watches_the_command)
+{
+  PositionHold hold;
+  hold.holdAfterLostAnswer(ARM);
+  hold.hold(ARM, ARM);
+  hold.hold(ARM, movedBy(ARM, 0, 0.001));
+  EXPECT_EQ(hold.select(movedBy(ARM, 0, 0.001)), ARM);
+  EXPECT_TRUE(hold.holding());
+}

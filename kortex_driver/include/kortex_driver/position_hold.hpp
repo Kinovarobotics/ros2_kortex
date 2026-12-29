@@ -27,6 +27,10 @@ namespace kortex_driver
  *
  * A command that changed while nothing was sent belongs to a trajectory from before. It is not
  * followed, however near the arm it is when commands could go out again.
+ *
+ * One lost answer of the arm is the other case, with its own door: holdAfterLostAnswer(). The
+ * trajectory is the one that was running a few cycles ago, so its command has moved, and it is
+ * followed again when it is still within TOLERANCE of the arm.
  */
 class PositionHold
 {
@@ -49,6 +53,16 @@ public:
     state_ = State::WATCHING;
   }
 
+  /// The arm did not answer for a few cycles and says where it is again.
+  void holdAfterLostAnswer(const std::vector<double> & arm_positions)
+  {
+    held_positions_ = arm_positions;
+    if (state_ == State::FOLLOWING)
+    {
+      state_ = State::LOOKING;
+    }
+  }
+
   void release() { state_ = State::FOLLOWING; }
 
   bool holding() const { return state_ != State::FOLLOWING; }
@@ -59,6 +73,10 @@ public:
     {
       const bool stood_still = !command_changed_ && commands == watched_commands_;
       state_ = stood_still && isAtHeldPositions(commands) ? State::FOLLOWING : State::HOLDING;
+    }
+    else if (state_ == State::LOOKING)
+    {
+      state_ = isAtHeldPositions(commands) ? State::FOLLOWING : State::HOLDING;
     }
     return state_ == State::HOLDING ? held_positions_ : commands;
   }
@@ -82,8 +100,9 @@ private:
   }
 
   // FOLLOWING: the command goes out. WATCHING: nothing is sent, the command is watched.
-  // HOLDING: the arm's position goes out until release()
-  enum class State { FOLLOWING, WATCHING, HOLDING };
+  // LOOKING: an answer was lost, the next command is looked at once. HOLDING: the arm's
+  // position goes out until release()
+  enum class State { FOLLOWING, WATCHING, LOOKING, HOLDING };
 
   State state_ = State::FOLLOWING;
   bool command_changed_ = false;

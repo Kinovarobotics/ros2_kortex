@@ -896,8 +896,23 @@ return_type KortexMultiInterfaceHardware::write(
 
       if (joint_based_controller_running_)
       {
-        // send commands to the joints
-        sendJointCommands();
+        if (cycles_without_answer_ == 0)
+        {
+          // send commands to the joints
+          sendJointCommands();
+        }
+        else
+        {
+          // the arm did not answer the last joint command: nothing is commanded until it says
+          // where it is
+          refreshFeedbackAfterMissedAnswer();
+          if (cycles_without_answer_ > MAX_CYCLES_WITHOUT_ANSWER)
+          {
+            RCLCPP_ERROR(
+              LOGGER, "No answer from the arm for %d cycles in a row.", cycles_without_answer_);
+            return return_type::ERROR;
+          }
+        }
       }
       else
       {
@@ -968,7 +983,7 @@ void KortexMultiInterfaceHardware::sendJointCommands()
   // send the command to the robot
   try
   {
-    feedback_ = base_cyclic_.Refresh(base_command_);
+    feedback_ = base_cyclic_.Refresh(base_command_, 0, {false, 0, COMMAND_ANSWER_TIMEOUT_MS});
   }
   catch (k_api::KDetailedException & ex)
   {
@@ -981,7 +996,8 @@ void KortexMultiInterfaceHardware::sendJointCommands()
   }
   catch (std::runtime_error & ex_runtime)
   {
-    feedback_ = base_cyclic_.RefreshFeedback();
+    // a lost answer ends up here ("timeout detected"): no second wait in this cycle
+    cycles_without_answer_ = 1;
     RCLCPP_ERROR_STREAM(LOGGER, "Runtime error: " << ex_runtime.what());
   }
   catch (std::future_error & ex_future)
@@ -1006,6 +1022,25 @@ std::vector<double> KortexMultiInterfaceHardware::positionsOf(
       KortexMathUtil::toRad(feedback.actuators(static_cast<int>(i)).position()));  // rad
   }
   return positions;
+}
+
+void KortexMultiInterfaceHardware::refreshFeedbackAfterMissedAnswer()
+{
+  try
+  {
+    feedback_ = base_cyclic_.RefreshFeedback(0, {false, 0, COMMAND_ANSWER_TIMEOUT_MS});
+    // the commanded positions moved on while nothing reached the arm, and the arm may have
+    // moved. The move is the one that was running a moment ago: it goes on when its command is
+    // still at the arm, and is held when it is not
+    position_hold_.holdAfterLostAnswer(positionsOf(feedback_));
+    cycles_without_answer_ = 0;
+  }
+  catch (std::runtime_error & ex_runtime)
+  {
+    cycles_without_answer_++;
+    RCLCPP_ERROR_STREAM_THROTTLE(
+      LOGGER, steady_clock_, 1000, "Still no answer from the arm: " << ex_runtime.what());
+  }
 }
 
 void KortexMultiInterfaceHardware::incrementId()
