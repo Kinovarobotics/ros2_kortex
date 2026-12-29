@@ -618,6 +618,8 @@ return_type KortexMultiInterfaceHardware::perform_command_mode_switch(
     arm_commands_positions_ = arm_positions_;
     arm_commands_velocities_ = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     joint_based_controller_running_ = true;
+    // a joint controller that starts takes the arm's position as its command
+    position_hold_.release();
     // refresh feedback
     feedback_ = base_cyclic_.RefreshFeedback();
   }
@@ -661,6 +663,9 @@ CallbackReturn KortexMultiInterfaceHardware::on_activate(
   // first read
   auto base_feedback = base_cyclic_.RefreshFeedback();
 
+  // A second activation must not add a second set of actuators: the first set would still
+  // carry the last command from before
+  base_command_.clear_actuators();
   // Add each actuator to the base_command_ and set the command to its current position
   for (std::size_t i = 0; i < actuator_count_; i++)
   {
@@ -716,6 +721,9 @@ CallbackReturn KortexMultiInterfaceHardware::on_activate(
     }
     arm_joints_control_level_[i] = integration_lvl_t::UNDEFINED;
   }
+
+  // whatever the command interfaces still hold from before is not sent to the arm
+  position_hold_.hold(positionsOf(base_feedback), arm_commands_positions_);
 
   RCLCPP_INFO(LOGGER, "KortexMultiInterfaceHardware successfully activated!");
   return CallbackReturn::SUCCESS;
@@ -893,6 +901,7 @@ return_type KortexMultiInterfaceHardware::write(
       }
       else
       {
+        position_hold_.hold(arm_positions_, arm_commands_positions_);
         // Keep alive mode - no controller active
         feedback_ = base_cyclic_.RefreshFeedback();
         // RCLCPP_DEBUG(LOGGER, "No controller active in LOW_LEVEL_SERVOING mode !");
@@ -900,6 +909,7 @@ return_type KortexMultiInterfaceHardware::write(
     }
     else
     {
+      position_hold_.hold(arm_positions_, arm_commands_positions_);
       // Keep alive mode - no controller active
       feedback_ = base_cyclic_.RefreshFeedback();
       RCLCPP_DEBUG(
@@ -910,6 +920,8 @@ return_type KortexMultiInterfaceHardware::write(
   }
   else
   {
+    // no joint command is sent in fault: when they are sent again, they start where the arm is
+    position_hold_.hold(arm_positions_, arm_commands_positions_);
     // this is needed when the robot was faulted
     // so we can internally conclude it is not faulted anymore
     feedback_ = base_cyclic_.RefreshFeedback();
@@ -920,11 +932,23 @@ return_type KortexMultiInterfaceHardware::write(
 
 void KortexMultiInterfaceHardware::prepareCommands()
 {  // update the command for each joint
+  // after a time without joint commands, a command that moved meanwhile or is not where the arm
+  // is does not go out: the arm's own position is sent until a joint controller is started again
+  const std::vector<double> & positions = position_hold_.select(arm_commands_positions_);
+  if (position_hold_.holding())
+  {
+    RCLCPP_WARN_THROTTLE(
+      LOGGER, steady_clock_, 2000,
+      "After a fault or a pause the commanded joint positions had changed or were more than "
+      "%.2f rad from the arm: holding the arm in place. Deactivate and activate the joint "
+      "controller to go on.",
+      PositionHold::TOLERANCE);
+  }
   for (size_t i = 0; i < actuator_count_; i++)
   {
     // set command per joint
     cmd_degrees_tmp_ = static_cast<float>(
-      KortexMathUtil::wrapDegreesFromZeroTo360(KortexMathUtil::toDeg(arm_commands_positions_[i])));
+      KortexMathUtil::wrapDegreesFromZeroTo360(KortexMathUtil::toDeg(positions[i])));
     cmd_vel_tmp_ = static_cast<float>(KortexMathUtil::toDeg(arm_commands_velocities_[i]));
 
     base_command_.mutable_actuators(static_cast<int>(i))->set_position(cmd_degrees_tmp_);
@@ -970,6 +994,18 @@ void KortexMultiInterfaceHardware::sendJointCommands()
     feedback_ = base_cyclic_.RefreshFeedback();
     RCLCPP_ERROR_STREAM(LOGGER, "Standard exception: " << ex_std.what());
   }
+}
+
+std::vector<double> KortexMultiInterfaceHardware::positionsOf(
+  const k_api::BaseCyclic::Feedback & feedback) const
+{
+  std::vector<double> positions(actuator_count_);
+  for (std::size_t i = 0; i < actuator_count_; i++)
+  {
+    positions[i] = KortexMathUtil::wrapRadiansFromMinusPiToPi(
+      KortexMathUtil::toRad(feedback.actuators(static_cast<int>(i)).position()));  // rad
+  }
+  return positions;
 }
 
 void KortexMultiInterfaceHardware::incrementId()
