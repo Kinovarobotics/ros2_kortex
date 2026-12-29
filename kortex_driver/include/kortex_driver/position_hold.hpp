@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <string>
 #include <vector>
 
 namespace kortex_driver
@@ -17,20 +18,20 @@ namespace kortex_driver
 /**
  * While no joint commands are sent (the arm is in fault, low-level servoing is not active, no
  * joint controller is running, the hardware was just activated), a controller may still hold a
- * target from before, or a trajectory from before may still be running. The driver calls hold()
- * in every such cycle, with where the arm is and what the command is. The first select() after
- * that decides once. The command is followed as if nothing had happened only when it stood
- * still all that time and is within TOLERANCE of the arm on every joint: a controller at rest
- * and an arm that nobody moved. Otherwise select() returns the arm's own position from then on,
- * whatever the command does, until release() is called: the driver calls it when a joint
- * controller is started, because that is the one event that tells it the command is new.
+ * target from before, and a trajectory from before may still be running, or waiting at one of
+ * its points. The driver calls hold() in every such cycle, with where the arm is. From then on
+ * select() returns the arm's own position, whatever the command does, until release() is
+ * called: the driver calls it when a controller that takes a joint's position command is
+ * started, because that is the one event that tells it the command is new.
  *
- * A command that changed while nothing was sent belongs to a trajectory from before. It is not
- * followed, however near the arm it is when commands could go out again.
+ * A command that stood still at the arm all that time is not followed either. A trajectory that
+ * waits at one of its points writes the same numbers every cycle, as a controller at rest does,
+ * and moves on when the wait is over.
  *
  * One lost answer of the arm is the other case, with its own door: holdAfterLostAnswer(). The
- * trajectory is the one that was running a few cycles ago, so its command has moved, and it is
- * followed again when it is still within TOLERANCE of the arm.
+ * trajectory is the one that was running a few cycles ago, and nobody stopped or cleared
+ * anything. It is followed again when its command is still within TOLERANCE of the arm on every
+ * joint. When it is not, the arm's own position goes out until release(), as after a fault.
  */
 class PositionHold
 {
@@ -38,19 +39,10 @@ public:
   // [rad] far above the noise of a joint position, small enough to be sent as a single step
   static constexpr double TOLERANCE = 0.01;
 
-  void hold(const std::vector<double> & arm_positions, const std::vector<double> & commands)
+  void hold(const std::vector<double> & arm_positions)
   {
     held_positions_ = arm_positions;
-    if (state_ == State::HOLDING)
-    {
-      // decided already: only release() lets go
-      return;
-    }
-    // a controller at rest writes the same numbers every cycle, so no slack is needed
-    command_changed_ =
-      state_ == State::WATCHING && (command_changed_ || commands != watched_commands_);
-    watched_commands_ = commands;
-    state_ = State::WATCHING;
+    state_ = State::HOLDING;
   }
 
   /// The arm did not answer for a few cycles and says where it is again.
@@ -69,12 +61,7 @@ public:
 
   const std::vector<double> & select(const std::vector<double> & commands)
   {
-    if (state_ == State::WATCHING)
-    {
-      const bool stood_still = !command_changed_ && commands == watched_commands_;
-      state_ = stood_still && isAtHeldPositions(commands) ? State::FOLLOWING : State::HOLDING;
-    }
-    else if (state_ == State::LOOKING)
+    if (state_ == State::LOOKING)
     {
       state_ = isAtHeldPositions(commands) ? State::FOLLOWING : State::HOLDING;
     }
@@ -99,16 +86,43 @@ private:
     return true;
   }
 
-  // FOLLOWING: the command goes out. WATCHING: nothing is sent, the command is watched.
-  // LOOKING: an answer was lost, the next command is looked at once. HOLDING: the arm's
-  // position goes out until release()
-  enum class State { FOLLOWING, WATCHING, LOOKING, HOLDING };
+  // FOLLOWING: the command goes out. LOOKING: an answer was lost, the next command is looked at
+  // once. HOLDING: the arm's position goes out until release()
+  enum class State
+  {
+    FOLLOWING,
+    LOOKING,
+    HOLDING
+  };
 
   State state_ = State::FOLLOWING;
-  bool command_changed_ = false;
-  std::vector<double> watched_commands_;
   std::vector<double> held_positions_;
 };
+
+/// Whether a controller that starts with these command interfaces takes the position command of
+/// one of the arm's joints.
+/**
+ * Only such a start tells the driver that the joint commands are new: that controller begins at
+ * the arm's position. A controller that takes anything else (a joint's velocity command, the
+ * gripper, the twist, the fault reset) can be started while the trajectory controller stays on
+ * and keeps writing the command from before.
+ */
+inline bool takesJointPositionCommand(
+  const std::vector<std::string> & start_interfaces, const std::string & gripper_joint_name)
+{
+  const std::string position = "/position";
+  for (const auto & name : start_interfaces)
+  {
+    const bool is_position =
+      name.size() > position.size() &&
+      name.compare(name.size() - position.size(), position.size(), position) == 0;
+    if (is_position && name != gripper_joint_name + position)
+    {
+      return true;
+    }
+  }
+  return false;
+}
 
 }  // namespace kortex_driver
 

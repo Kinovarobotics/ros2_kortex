@@ -584,7 +584,7 @@ return_type KortexMultiInterfaceHardware::prepare_command_mode_switch(
 }
 
 return_type KortexMultiInterfaceHardware::perform_command_mode_switch(
-  const vector<std::string> & /*start_interfaces*/, const vector<std::string> & /*stop_interfaces*/)
+  const vector<std::string> & start_interfaces, const vector<std::string> & /*stop_interfaces*/)
 {
   hardware_interface::return_type ret_val = hardware_interface::return_type::OK;
 
@@ -618,8 +618,13 @@ return_type KortexMultiInterfaceHardware::perform_command_mode_switch(
     arm_commands_positions_ = arm_positions_;
     arm_commands_velocities_ = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     joint_based_controller_running_ = true;
-    // a joint controller that starts takes the arm's position as its command
-    position_hold_.release();
+    // a controller that takes a joint's position command starts at the arm's position. One that
+    // takes anything else lets nothing go: the trajectory controller may still be on, writing
+    // the command from before
+    if (takesJointPositionCommand(start_interfaces, gripper_joint_name_))
+    {
+      position_hold_.release();
+    }
     // refresh feedback
     feedback_ = base_cyclic_.RefreshFeedback();
   }
@@ -723,7 +728,7 @@ CallbackReturn KortexMultiInterfaceHardware::on_activate(
   }
 
   // whatever the command interfaces still hold from before is not sent to the arm
-  position_hold_.hold(positionsOf(base_feedback), arm_commands_positions_);
+  position_hold_.hold(positionsOf(base_feedback));
 
   RCLCPP_INFO(LOGGER, "KortexMultiInterfaceHardware successfully activated!");
   return CallbackReturn::SUCCESS;
@@ -819,6 +824,12 @@ return_type KortexMultiInterfaceHardware::write(
 {
   if (block_write)
   {
+    // no joint command is sent while a controller switch is prepared. A fault that comes and is
+    // cleared in that time is a fault like any other: the commands from before are not followed
+    if (in_fault_ != 0.0)
+    {
+      position_hold_.hold(arm_positions_);
+    }
     feedback_ = base_cyclic_.RefreshFeedback();
     return return_type::OK;
   }
@@ -860,6 +871,11 @@ return_type KortexMultiInterfaceHardware::write(
       reset_fault_async_success_ = 0.0;
     }
     reset_fault_cmd_ = NO_CMD;
+    // the reset stopped the arm itself (the emergency stop above), also when no fault showed
+    // before it: the joint commands from before are not followed after it either
+    feedback_ = base_cyclic_.RefreshFeedback();
+    position_hold_.hold(positionsOf(feedback_));
+    return return_type::OK;
   }
 
   if (in_fault_ == 0.0)
@@ -916,7 +932,7 @@ return_type KortexMultiInterfaceHardware::write(
       }
       else
       {
-        position_hold_.hold(arm_positions_, arm_commands_positions_);
+        position_hold_.hold(arm_positions_);
         // Keep alive mode - no controller active
         feedback_ = base_cyclic_.RefreshFeedback();
         // RCLCPP_DEBUG(LOGGER, "No controller active in LOW_LEVEL_SERVOING mode !");
@@ -924,7 +940,7 @@ return_type KortexMultiInterfaceHardware::write(
     }
     else
     {
-      position_hold_.hold(arm_positions_, arm_commands_positions_);
+      position_hold_.hold(arm_positions_);
       // Keep alive mode - no controller active
       feedback_ = base_cyclic_.RefreshFeedback();
       RCLCPP_DEBUG(
@@ -936,7 +952,7 @@ return_type KortexMultiInterfaceHardware::write(
   else
   {
     // no joint command is sent in fault: when they are sent again, they start where the arm is
-    position_hold_.hold(arm_positions_, arm_commands_positions_);
+    position_hold_.hold(arm_positions_);
     // this is needed when the robot was faulted
     // so we can internally conclude it is not faulted anymore
     feedback_ = base_cyclic_.RefreshFeedback();
@@ -947,17 +963,15 @@ return_type KortexMultiInterfaceHardware::write(
 
 void KortexMultiInterfaceHardware::prepareCommands()
 {  // update the command for each joint
-  // after a time without joint commands, a command that moved meanwhile or is not where the arm
-  // is does not go out: the arm's own position is sent until a joint controller is started again
+  // after a time without joint commands, the command from before does not go out: the arm's own
+  // position is sent until a joint controller is started again
   const std::vector<double> & positions = position_hold_.select(arm_commands_positions_);
   if (position_hold_.holding())
   {
     RCLCPP_WARN_THROTTLE(
       LOGGER, steady_clock_, 2000,
-      "After a fault or a pause the commanded joint positions had changed or were more than "
-      "%.2f rad from the arm: holding the arm in place. Deactivate and activate the joint "
-      "controller to go on.",
-      PositionHold::TOLERANCE);
+      "After a fault or a pause the joint commands from before are not followed: holding the "
+      "arm in place. Deactivate and activate the joint controller to go on.");
   }
   for (size_t i = 0; i < actuator_count_; i++)
   {

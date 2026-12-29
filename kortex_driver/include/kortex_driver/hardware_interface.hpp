@@ -220,7 +220,8 @@ private:
   int num_turns_tmp_ = 0;
 
   // fault control
-  double reset_fault_cmd_;
+  // no reset is asked for until a controller writes one: a reset is followed by a hold
+  double reset_fault_cmd_ = NO_CMD;
   double reset_fault_async_success_;
   double in_fault_;
   static constexpr double NO_CMD = std::numeric_limits<double>::quiet_NaN();
