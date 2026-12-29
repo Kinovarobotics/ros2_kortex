@@ -90,6 +90,9 @@ install(
 )
 
 if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_position_hold test/test_position_hold.cpp)
+  target_include_directories(test_position_hold PRIVATE include)
 endif()
 
 ## EXPORTS

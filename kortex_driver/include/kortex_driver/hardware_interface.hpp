@@ -33,6 +33,7 @@
 #include <string>
 #include <vector>
 
+#include "rclcpp/clock.hpp"
 #include "rclcpp/macros.hpp"
 #include "rclcpp/time.hpp"
 
@@ -41,6 +42,7 @@
 #include "hardware_interface/system_interface.hpp"
 #include "hardware_interface/types/hardware_interface_return_values.hpp"
 
+#include "kortex_driver/position_hold.hpp"
 #include "kortex_driver/visibility_control.h"
 
 #include "BaseClientRpc.h"
@@ -195,6 +197,10 @@ private:
   // first pass flag
   bool first_pass_;
 
+  // sends the arm's own position after a time without joint commands, see position_hold.hpp
+  PositionHold position_hold_;
+  rclcpp::Clock steady_clock_{RCL_STEADY_TIME};
+
   // gripper stuff
   std::string gripper_joint_name_;
   bool use_internal_bus_gripper_comm_;
@@ -205,7 +211,8 @@ private:
   int num_turns_tmp_ = 0;
 
   // fault control
-  double reset_fault_cmd_;
+  // no reset is asked for until a controller writes one: a reset is followed by a hold
+  double reset_fault_cmd_ = NO_CMD;
   double reset_fault_async_success_;
   double in_fault_;
   static constexpr double NO_CMD = std::numeric_limits<double>::quiet_NaN();
@@ -214,6 +221,7 @@ private:
   void incrementId();
   void sendJointCommands();
   void prepareCommands();
+  std::vector<double> positionsOf(const k_api::BaseCyclic::Feedback & feedback) const;
   void sendGripperCommand(
     k_api::Base::ServoingMode arm_mode, double position, double velocity, double force);
 
