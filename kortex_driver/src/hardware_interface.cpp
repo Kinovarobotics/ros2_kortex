@@ -30,6 +30,7 @@
 #include <string>
 #include <vector>
 
+#include "kortex_driver/gripper_feedback.hpp"
 #include "kortex_driver/hardware_interface.hpp"
 #include "kortex_driver/kortex_math_util.hpp"
 
@@ -797,12 +798,12 @@ return_type KortexMultiInterfaceHardware::read(
 
 void KortexMultiInterfaceHardware::readGripperPosition()
 {
-  // max joint angle = 0.81 for robotiq_2f_85
-  // TODO(anyone) read in as parameter from kortex_controllers.yaml
-  if (use_internal_bus_gripper_comm_)
+  if (use_internal_bus_gripper_comm_ && !readGripperMotor(feedback_, gripper_position_))
   {
-    gripper_position_ =
-      feedback_.interconnect().gripper_feedback().motor()[0].position() / 100.0 * 0.81;  // rad
+    static rclcpp::Clock steady_clock(RCL_STEADY_TIME);
+    RCLCPP_WARN_THROTTLE(
+      LOGGER, steady_clock, 5000,
+      "No gripper motor in the arm's feedback, keeping the last gripper position.");
   }
 }
 

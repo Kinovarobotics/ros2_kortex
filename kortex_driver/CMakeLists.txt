@@ -90,6 +90,11 @@ install(
 )
 
 if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_gripper_feedback test/test_gripper_feedback.cpp)
+  target_include_directories(test_gripper_feedback PRIVATE include)
+  target_include_directories(test_gripper_feedback SYSTEM PRIVATE ${kortex_api_INCLUDE_DIRS})
+  target_link_libraries(test_gripper_feedback KortexApiCpp)
 endif()
 
 ## EXPORTS
